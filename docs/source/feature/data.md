@@ -75,6 +75,22 @@ data_config {
 
 - 注意: 如果每个parquet文件中的数据量不相等或文件数据小于worker数，ParquetDataset会自动重分配数据，来保证每个worker读取的数据量相等。但仍建议parquet文件数是 `nproc-per-node * nnodes * num_workers`的倍数，并且每个parquet文件的数据量基本相等，减少数据自动重分配的IO开销。
 
+### 跨卡计算负载均衡
+
+对于长度差异较大的 Parquet 训练数据，可预生成固定样本数的跨 rank 均衡计划。准备一个 NPY 数组，每个值为对应父样本的估计计算成本（例如 prompt、历史及标签的逻辑 token 数）。数组顺序必须与 `list_input_files` 返回的文件顺序及文件内部行顺序一致。然后在项目 Docker 环境中运行：
+
+```bash
+python -m tzrec.tools.create_parquet_row_plan \
+  --input_path 'data/train/*.parquet' \
+  --cost_file data/train_costs.npy \
+  --batch_size 80 --world_size 16 --num_workers 8 \
+  --output_path data/train_row_plan.npz
+```
+
+在原 `data_config` 中设置 `parquet_row_plan_path: "data/train_row_plan.npz"`，保持 `shuffle: false`、`shuffle_mode: "BATCH"`、`in_order: true`，保持 `min_batch_size: 0`、`drop_remainder: false`，不启用 `batch_cost_size`。该计划只用于训练；评估保持原 reader。原 Parquet 文件不重写，读取仍在训练过程中执行。计划生成时间属于独立准备成本。
+
+计划在每个原始全局微步内均衡成本，保持该步的父样本集合和每 rank 样本数，尾批沿用原分配。断点恢复要求源数据、计划、batch、卡数和 worker 数保持不变；不要覆盖源文件。改变这些条件需生成新计划并开始新的数据遍历，不支持按旧数据位置弹性恢复。计划生成器采用内存中的逐行索引，适合能容纳该索引的数据规模；ODPS 直读尚未接入。
+
 ## CsvDataset
 
 - input_path: 按如下格式设置
